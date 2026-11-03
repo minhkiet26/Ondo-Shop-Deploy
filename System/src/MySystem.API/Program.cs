@@ -20,6 +20,8 @@ using ProductService = MySystem.Service.Product;
 using CategoryService = MySystem.Service.Category;
 using OrderService = MySystem.Service.Order;
 using AssemblyReference = MySystem.Service.AssemblyReference;
+using Microsoft.AspNetCore.HttpOverrides;
+using System.Net;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -110,12 +112,6 @@ builder.Services.AddSingleton<ICloudinaryUploadApi>(services =>
 });
 builder.Services.AddScoped<MySystem.Service.Media.IService, MySystem.Service.Media.Service>();
 
-// AutoMapper - Register all mapping profiles from Service assembly
-builder.Services.AddAutoMapper(cfg =>
-{
-    cfg.AddMaps(AssemblyReference.Assembly);
-});
-
 // FluentValidation - Register validators from Service assembly
 builder.Services.AddValidatorsFromAssembly(AssemblyReference.Assembly);
 
@@ -153,8 +149,32 @@ builder.Services.Configure<MySystem.Service.Chat.ChatOptions>(builder.Configurat
 // Khối đồng bộ: dựng snapshot và gửi cập nhật sau khi nghiệp vụ hoàn tất.
 builder.Services.AddChatStateServices();
 
-var app = builder.Build();
+var trustedProxy = builder.Configuration["ReverseProxy:KnownProxy"];
 
+if (!string.IsNullOrWhiteSpace(trustedProxy))
+{
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders =
+            ForwardedHeaders.XForwardedFor |
+            ForwardedHeaders.XForwardedProto;
+
+        options.ForwardLimit = 1;
+
+        options.KnownProxies.Add(IPAddress.Parse(trustedProxy));
+    });
+}
+
+var app = builder.Build();
+// Chạy migration rồi kết thúc, không khởi động web server.
+if (args.Contains("--migrate-db", StringComparer.OrdinalIgnoreCase))
+{
+    using var scope = app.Services.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await db.Database.MigrateAsync();
+    app.Logger.LogInformation("Database migrations completed.");
+    return;
+}
 // Create the database when it is absent, then apply idempotent relational seed data.
 // Chỉ seed khi chủ động chạy ứng dụng với tham số --seed-data.
 if (args.Contains("--seed-data", StringComparer.OrdinalIgnoreCase))
@@ -169,6 +189,8 @@ if (args.Contains("--seed-data", StringComparer.OrdinalIgnoreCase))
     app.Logger.LogInformation("Database seed completed.");
     return;
 }
+
+app.UseForwardedHeaders();
 
 // HTTP request pipeline configuration
 app.UseMiddleware<GlobalExceptionHandlerMiddleware>();
@@ -191,5 +213,21 @@ app.UseAuthorization();
 app.MapControllers();
 // Register SignalR endpoints (Map ChatHub with CORS SignalRPolicy)
 app.MapSignalRHubs();
+
+app.MapGet("/api/health/ready", async (AppDbContext db) =>
+{
+    try
+    {
+        return await db.Database.CanConnectAsync()
+            ? (IResult)Results.Ok(new { status = "ready" })
+            : Results.StatusCode(
+                StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (Exception)
+    {
+        return Results.StatusCode(
+            StatusCodes.Status503ServiceUnavailable);
+    }
+}).AllowAnonymous();
 
 app.Run();

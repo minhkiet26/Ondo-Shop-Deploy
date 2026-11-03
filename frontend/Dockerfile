@@ -6,10 +6,13 @@ RUN npm ci
 
 COPY . .
 
-# Bản build lab gọi API cùng địa chỉ với trang web.
-RUN printf "export const API_BASE_URL = '';\n" > src/shared/config/environment.ts
+ARG VITE_API_BASE_URL=""
+ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
 
 RUN npm run build
+
+ARG RELEASE_SHA=local
+RUN printf '{"commit":"%s"}\n' "$RELEASE_SHA" > dist/release.json
 
 FROM nginx:stable-alpine
 COPY nginx.lab.conf /etc/nginx/conf.d/default.conf

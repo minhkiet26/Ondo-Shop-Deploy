@@ -5,15 +5,56 @@ using Microsoft.Extensions.DependencyInjection;
 using MySystem.Repository;
 using MySystem.Repository.Entities;
 using MySystem.Service.Chat;
-
+using MySystem.Service.Chat.Connections;
+using MySystem.Service.Chat.Friendships;
+using MySystem.Service.Chat.History;
+using MySystem.Service.Chat.Infrastructure;
+using MySystem.Service.Chat.Messages;
+using MySystem.Service.Chat.Presence;
+using MySystem.Service.Chat.Realtime;
+using MySystem.Service.Chat.Rooms;
+using MySystem.Service.Chat.State;
 ConfigurationChecks.Run();
 
 var services = new ServiceCollection();
-services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase("chat-checks"));
-using var provider = services.BuildServiceProvider();
-var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+
+services.AddDbContext<AppDbContext>(options =>
+    options.UseInMemoryDatabase("chat-checks"));
+
+// Cấu hình mặc định cho việc đọc lịch sử chat.
+services.AddOptions<ChatOptions>();
+
+// Đồng hồ dùng chung cho thời hạn mã mời và giới hạn thử mã.
+services.AddSingleton<TimeProvider>(TimeProvider.System);
+
+// Các thành phần giữ trạng thái dùng chung giữa nhiều lần gọi.
+services.AddSingleton<IChatPresence, InMemoryChatPresence>();
+services.AddSingleton(typeof(ChatWriteCoordinator<>));
+services.AddSingleton<ChatJoinLimiter>();
+
+// Dùng bộ ghi nhận sự kiện SignalR của bài kiểm tra.
 var hub = new TestHub();
-var chat = new ChatService(hub, scopes);
+services.AddSingleton<IHubContext<ChatHub>>(hub);
+services.AddSingleton<IChatPublisher, ChatPublisher>();
+
+// Các service nghiệp vụ: mỗi scope có instance riêng.
+services.AddScoped<ChatAccess>();
+services.AddScoped<IChatHistoryService, ChatHistoryService>();
+services.AddScoped<IChatStateService, ChatStateService>();
+services.AddScoped<IChatConnectionService, ChatConnectionService>();
+services.AddScoped<IChatMessageService, ChatMessageService>();
+services.AddScoped<IChatRoomService, ChatRoomService>();
+services.AddScoped<IChatFriendshipService, ChatFriendshipService>();
+
+using var provider = services.BuildServiceProvider(
+    new ServiceProviderOptions
+    {
+        ValidateScopes = true,
+        ValidateOnBuild = true
+    });
+
+var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+var chat = new ChatTestClient(scopes);
 var alice = Guid.NewGuid(); var bob = Guid.NewGuid(); var eve = Guid.NewGuid();
 async Task Database(Func<AppDbContext, Task> action)
 {
@@ -63,7 +104,7 @@ Check(State("e1").GetProperty("rooms").GetArrayLength() == 0 && State("e1").GetP
 await Database(async db => { var entity = await db.Set<ChatRecord>().FindAsync(roomId); entity!.ExpiresAt = DateTime.UtcNow.AddSeconds(-1); await db.SaveChangesAsync(); });
 await Reject(() => chat.JoinRoom(eve, code), "expired invite rejected by server");
 await chat.Send(bob, "room:" + roomId, "room survives expiration");
-var restarted = new ChatService(hub, scopes);
+var restarted = new ChatTestClient(scopes);
 await restarted.Connect(bob, "b3");
 Check(State("b3").GetProperty("messages").GetArrayLength() == 3 && State("b3").GetProperty("rooms").GetArrayLength() == 1 && State("b3").GetProperty("friends")[0].GetProperty("accepted").GetBoolean(), "new service instance restores history, room membership and friendship");
 await Reject(() => restarted.Send(bob, "General", new string('x', 4001)), "oversized messages rejected");
@@ -93,18 +134,85 @@ Check(State("e2").GetProperty("messages").EnumerateArray().Any(x => x.GetPropert
     "JSON preserves Unicode, quotes, backslashes and newlines");
 
 sealed record Delivery(string[] Targets, string Method, JsonElement Payload);
-sealed class Bus : IHubClients
+sealed class Bus : IHubClients, IGroupManager
 {
     public List<Delivery> Events { get; } = [];
+
+    private readonly Dictionary<string, HashSet<string>>
+        groupMembers = new();
+
+    public Task AddToGroupAsync(
+        string connectionId,
+        string groupName,
+        CancellationToken cancellationToken = default)
+    {
+        if (!groupMembers.TryGetValue(groupName, out var members))
+        {
+            members = new HashSet<string>();
+            groupMembers[groupName] = members;
+        }
+
+        members.Add(connectionId);
+        return Task.CompletedTask;
+    }
+
+    public Task RemoveFromGroupAsync(
+        string connectionId,
+        string groupName,
+        CancellationToken cancellationToken = default)
+    {
+        if (groupMembers.TryGetValue(groupName, out var members))
+        {
+            members.Remove(connectionId);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private string[] Members(IEnumerable<string> groupNames) =>
+        groupNames
+            .SelectMany(name =>
+                groupMembers.TryGetValue(name, out var members)
+                    ? members.AsEnumerable()
+                    : Enumerable.Empty<string>())
+            .Distinct()
+            .ToArray();
+
     public IClientProxy All => new Proxy(this, ["*"]);
-    public IClientProxy AllExcept(IReadOnlyList<string> excludedConnectionIds) => All;
-    public IClientProxy Client(string connectionId) => new Proxy(this, [connectionId]);
-    public IClientProxy Clients(IReadOnlyList<string> connectionIds) => new Proxy(this, connectionIds.ToArray());
-    public IClientProxy Group(string groupName) => throw new NotSupportedException();
-    public IClientProxy GroupExcept(string groupName, IReadOnlyList<string> excludedConnectionIds) => throw new NotSupportedException();
-    public IClientProxy Groups(IReadOnlyList<string> groupNames) => throw new NotSupportedException();
-    public IClientProxy User(string userId) => throw new NotSupportedException();
-    public IClientProxy Users(IReadOnlyList<string> userIds) => throw new NotSupportedException();
+
+    public IClientProxy Client(string connectionId) =>
+        new Proxy(this, [connectionId]);
+
+    public IClientProxy Clients(
+        IReadOnlyList<string> connectionIds) =>
+        new Proxy(this, connectionIds.ToArray());
+
+    public IClientProxy Group(string groupName) =>
+        new Proxy(this, Members([groupName]));
+
+    public IClientProxy Groups(
+        IReadOnlyList<string> groupNames) =>
+        new Proxy(this, Members(groupNames));
+
+    public IClientProxy GroupExcept(
+        string groupName,
+        IReadOnlyList<string> excludedConnectionIds) =>
+        new Proxy(
+            this,
+            Members([groupName])
+                .Except(excludedConnectionIds)
+                .ToArray());
+
+    public IClientProxy AllExcept(
+        IReadOnlyList<string> excludedConnectionIds) =>
+        throw new NotSupportedException();
+
+    public IClientProxy User(string userId) =>
+        throw new NotSupportedException();
+
+    public IClientProxy Users(
+        IReadOnlyList<string> userIds) =>
+        throw new NotSupportedException();
 }
 sealed class Proxy(Bus bus, string[] targets) : IClientProxy
 {
@@ -118,5 +226,53 @@ sealed class TestHub : IHubContext<ChatHub>
 {
     public Bus Bus { get; } = new();
     public IHubClients Clients => Bus;
-    public IGroupManager Groups => throw new NotSupportedException();
+    public IGroupManager Groups => Bus;
+}
+sealed class ChatTestClient(IServiceScopeFactory scopes)
+{
+    private async Task Call<TService>(Func<TService, Task> action)
+        where TService : notnull
+    {
+        using var scope = scopes.CreateScope();
+
+        var service = scope.ServiceProvider
+            .GetRequiredService<TService>();
+
+        await action(service);
+    }
+
+    public Task Connect(Guid userId, string connectionId) =>
+        Call<IChatConnectionService>(
+            service => service.Connect(userId, connectionId));
+
+    public Task Disconnect(string connectionId) =>
+        Call<IChatConnectionService>(
+            service => service.Disconnect(connectionId));
+
+    public Task Sync(Guid userId, string connectionId) =>
+        Call<IChatStateService>(
+            service => service.Sync(userId, connectionId));
+
+    public Task Send(Guid userId, string target, string message) =>
+        Call<IChatMessageService>(
+            service => service.Send(userId, target, message));
+
+    public Task RequestFriend(Guid userId, Guid targetId) =>
+        Call<IChatFriendshipService>(
+            service => service.Request(userId, targetId));
+
+    public Task RespondFriend(
+        Guid userId,
+        Guid requesterId,
+        bool accept) =>
+        Call<IChatFriendshipService>(
+            service => service.Respond(userId, requesterId, accept));
+
+    public Task CreateRoom(Guid userId, string name) =>
+        Call<IChatRoomService>(
+            service => service.Create(userId, name));
+
+    public Task JoinRoom(Guid userId, string code) =>
+        Call<IChatRoomService>(
+            service => service.Join(userId, code));
 }
