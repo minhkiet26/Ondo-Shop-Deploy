@@ -1,0 +1,33 @@
+# Danh sách quy tắc Semgrep cần kiểm tra.
+rules:
+  # ID duy nhất để nhận diện lỗi trong báo cáo.
+  - id: csharp-concatenated-raw-sql
+
+    # Chỉ áp dụng rule này cho C#.
+    languages: [csharp]
+
+    # Thông báo khi phát hiện code khớp mẫu bên dưới.
+    message: "SQL raw đang ghép chuỗi. Kiểm tra dữ liệu đầu vào và dùng parameterized SQL."
+
+    # Mức độ của finding theo rule này.
+    severity: ERROR
+
+    # Chỉ cần khớp một trong các mẫu là tạo finding.
+    pattern-either:
+      # $DB, $A, $B là biến đại diện trong pattern của Semgrep.
+      # ... đại diện cho những tham số còn lại.
+      - pattern: $DB.ExecuteSqlRaw($A + $B, ...)
+      - pattern: $DB.ExecuteSqlRawAsync($A + $B, ...)
+      - pattern: $DB.FromSqlRaw($A + $B, ...)
+
+  - id: javascript-eval
+
+    # Kiểm tra cả JavaScript và TypeScript.
+    languages: [javascript, typescript]
+
+    message: "Phát hiện eval(). Kiểm tra vì dữ liệu có thể bị thực thi như mã nguồn."
+
+    severity: ERROR
+
+    # Tìm lời gọi eval với bất kỳ tham số nào.
+    pattern: eval(...)

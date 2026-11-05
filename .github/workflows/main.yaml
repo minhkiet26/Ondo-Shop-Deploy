@@ -1,0 +1,88 @@
+name: Ondo-Shop CI-CD
+
+on:
+  pull_request:
+    branches: [develop, main]
+
+  push:
+    branches: [develop, main]
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-application:
+    name: Check, build and publish
+    uses: ./.github/workflows/build-image.yaml
+
+    permissions:
+      contents: read
+      packages: write
+
+    with:
+      publish: ${{ vars.PUBLISH_ENABLED == 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') }}
+      dotnet-version: "10.0.x"
+      node-version: "24"
+
+  deploy-dev:
+    name: Deploy development
+    needs: build-application
+
+    if: ${{ vars.PUBLISH_ENABLED == 'true' && vars.DEPLOY_ENABLED == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/develop' }}
+
+    uses: ./.github/workflows/deploy-application.yaml
+
+    permissions:
+      contents: read
+      packages: read
+
+    with:
+      environment: dev
+      runner-label: ${{ vars.DEPLOY_RUNNER_LABEL || 'deploy-runner' }}
+      release-artifact: ${{ needs.build-application.outputs.release-artifact }}
+
+  deploy-prod:
+    name: Deploy production
+    needs: build-application
+
+    if: ${{ vars.PUBLISH_ENABLED == 'true' && vars.DEPLOY_ENABLED == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+    uses: ./.github/workflows/deploy-application.yaml
+
+    permissions:
+      contents: read
+      packages: read
+
+    with:
+      environment: prod
+      runner-label: ${{ vars.DEPLOY_RUNNER_LABEL || 'deploy-runner' }}
+      release-artifact: ${{ needs.build-application.outputs.release-artifact }}
+
+  summary:
+    name: Pipeline summary
+    runs-on: ubuntu-latest
+
+    needs:
+      - build-application
+      - deploy-dev
+      - deploy-prod
+
+    if: ${{ always() }}
+
+    steps:
+      - name: Record job results
+        env:
+          BUILD_RESULT: ${{ needs.build-application.result }}
+          DEV_RESULT: ${{ needs.deploy-dev.result }}
+          PROD_RESULT: ${{ needs.deploy-prod.result }}
+
+        run: |
+          printf 'Build: %s\nDev: %s\nProd: %s\n' \
+            "$BUILD_RESULT" "$DEV_RESULT" "$PROD_RESULT" \
+            >> "$GITHUB_STEP_SUMMARY"

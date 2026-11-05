@@ -1,0 +1,885 @@
+# CÁCH ĐỌC: dòng bắt đầu # là giải thích, không được thực thi.
+# Thụt lề xác định khối cha/con. ${{ ... }} là biểu thức GitHub; $VAR là biến shell.
+# TODO là phần phải viết theo source dự án; khung cố ý fail khi phần đó chưa hoàn thiện.
+# FILE 2: KIEM TRA -> BUILD -> SMOKE/SCAN -> PUSH -> RELEASE MANIFEST.
+# Day la KHUNG: thay tung block TODO bang lenh/actions that cua du an.
+# Tên workflow hiển thị trong tab Actions; main có thể đọc tên này qua github.workflow.
+name: Build Image
+
+# Nhóm sự kiện/cách gọi làm workflow bắt đầu chạy; đây là từ khóa YAML của GitHub Actions.
+on:
+  # Cho phép workflow khác gọi file này ở cấp job; bản thân file con không tự nhận push.
+  workflow_call:
+    # Khai báo hợp đồng đầu vào của workflow con: tên, kiểu và trường bắt buộc caller phải cung cấp.
+    inputs:
+      # Input tên publish: quyết định có đẩy image/manifest sau kiểm tra hay không.
+      publish:
+        # Kiểu dữ liệu input: boolean là true/false; string là chuỗi. Caller phải truyền đúng kiểu đã khai báo.
+        type: boolean
+        # true nghĩa là caller bắt buộc cung cấp input này; không tự kiểm tra nội dung input có đúng nghiệp vụ hay không.
+        required: true
+      # Phiên bản .NET SDK: caller lấy Variable hoặc mặc định 10.0.x; action setup đọc input này để cài SDK. Chọn lại theo dự án.
+      dotnet-version:
+        # Kiểu dữ liệu input: boolean là true/false; string là chuỗi. Caller phải truyền đúng kiểu đã khai báo.
+        type: string
+        # true nghĩa là caller bắt buộc cung cấp input này; không tự kiểm tra nội dung input có đúng nghiệp vụ hay không.
+        required: true
+      # Phiên bản Node.js: caller lấy Variable hoặc mặc định 24; setup-node dùng để chuẩn bị runtime cho lệnh npm/yarn.
+      node-version:
+        # Kiểu dữ liệu input: boolean là true/false; string là chuỗi. Caller phải truyền đúng kiểu đã khai báo.
+        type: string
+        # true nghĩa là caller bắt buộc cung cấp input này; không tự kiểm tra nội dung input có đúng nghiệp vụ hay không.
+        required: true
+    # Công bố giá trị ra ngoài: output workflow tham chiếu output job, output job tham chiếu output step.
+    outputs:
+      # Tên input/output mang TÊN artifact release, không phải image bytes, mật khẩu hay đường dẫn DB.
+      release-artifact:
+        # Mô tả để người đọc biết output dùng làm gì; không thực thi lệnh hay validate manifest.
+        description: Manifest cua release trong cung workflow run
+        # Giá trị output workflow lấy từ job package; nếu chưa có release thì không có manifest hợp lệ để deploy.
+        value: ${{ jobs.package.outputs.release-artifact }}
+
+# Giới hạn quyền GITHUB_TOKEN ở phạm vi workflow/job; workflow con không thể tự nâng vượt quyền caller.
+permissions:
+  # read cho token đọc nội dung repository; khác với quyền file Linux và không cấp quyền SSH tới VPS.
+  contents: read
+
+# Danh sách job của workflow. Job không có needs có thể chạy song song và thường không dùng chung máy/filesystem.
+jobs:
+    # ID của job; CI gate dùng tên backend để lấy kết quả.
+  backend:
+    # Tên hiển thị trên GitHub Actions.
+    name: Backend checks
+
+    # Chạy trên Ubuntu do GitHub cung cấp, không phải VPS của bạn.
+    runs-on: ubuntu-latest
+
+    # Dừng job nếu tổng thời gian chạy vượt 20 phút.
+    timeout-minutes: 20
+
+    # Giá trị mặc định dành cho các step chạy lệnh.
+    defaults:
+      run:
+        # Các lệnh dotnet bên dưới chạy từ thư mục System.
+        working-directory: System
+
+    # Các step trong cùng job chạy lần lượt.
+    steps:
+      # Tải source của lượt chạy xuống runner.
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          # Không giữ credential Git cho các lệnh Git tiếp theo.
+          persist-credentials: false
+
+      # Chuẩn bị .NET SDK trên runner.
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          # Nhận "10.0.x" từ with của main.yaml.
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      # Tải dependency và kiểm tra lỗ hổng trước khi build.
+      - name: Restore and audit dependencies
+        # >- ghép các dòng dưới thành một lệnh dài.
+        run: >-
+          dotnet restore MySystem.slnx
+          -p:NuGetAudit=true
+          -p:NuGetAuditMode=all
+          -p:WarningsAsErrors=NU1901%3BNU1902%3BNU1903%3BNU1904
+
+      # Biên dịch toàn bộ solution, bao gồm ChatChecks đã thêm vào.
+      - name: Build Release
+        # --no-restore dùng dependency của bước restore vừa thành công.
+        run: dotnet build MySystem.slnx -c Release --no-restore
+
+      # Chạy chương trình kiểm tra hiện có của Ondo-Shop.
+      - name: Run ChatChecks
+        # --no-build dùng kết quả Release vừa build.
+        # Chương trình lỗi/throw exception → mã thoát khác 0 → step đỏ.
+        run: dotnet run --project tests/ChatChecks -c Release --no-build
+
+   # ID của job; CI gate dùng tên frontend để lấy kết quả.
+  frontend:
+    # Tên hiển thị trên GitHub Actions.
+    name: Frontend checks
+
+    # Job FE có runner riêng, không dùng máy của job BE.
+    runs-on: ubuntu-latest
+
+    # Giới hạn thời gian chạy toàn job.
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        # Các lệnh npm chạy trong thư mục frontend.
+        working-directory: frontend
+
+    steps:
+      # Job FE cũng cần tự tải source.
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Chuẩn bị Node.js và npm.
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          # Nhận phiên bản "24" từ main.yaml.
+          node-version: ${{ inputs.node-version }}
+
+          # Cache dữ liệu tải package để những lượt sau nhanh hơn.
+          # Cache này không thay thế bước npm ci.
+          cache: npm
+
+          # Đường dẫn này tính từ GỐC REPO, không theo working-directory.
+          # Khi lockfile đổi, action dùng khóa cache tương ứng.
+          cache-dependency-path: frontend/package-lock.json
+
+      # Cài thư viện theo package-lock.json đã commit.
+      - name: Install dependencies
+        run: npm ci
+
+      # Kiểm tra lỗ hổng trong dependency của frontend.
+      - name: Audit dependencies
+        # High hoặc Critical sẽ làm step thất bại.
+        run: npm audit --audit-level=high
+
+      # Chạy đúng script check hiện có trong package.json của Ondo-Shop.
+      - name: Check source, architecture, lint, tests and build
+        run: npm run check
+
+        # Cấu hình môi trường chỉ cấp cho step này.
+        env:
+          # Chuỗi rỗng giữ API cùng origin: /api/...
+          # Nhờ environment.ts dùng ??, chuỗi rỗng không bị đổi về localhost.
+          VITE_API_BASE_URL: ""
+
+    # ID job; ci-gate sẽ kiểm tra kết quả của job này.
+  integration:
+    name: PostgreSQL migration checks
+
+    # Runner Ubuntu riêng, không dùng chung máy với job backend.
+    runs-on: ubuntu-latest
+
+    # Giới hạn tổng thời gian chạy job.
+    timeout-minutes: 25
+
+    # Tạo các container phụ trợ cho riêng job này.
+    services:
+      # Tên định danh service trong workflow.
+      postgres:
+        # Ondo-Shop sử dụng vector, nên cần PostgreSQL có pgvector.
+        image: pgvector/pgvector:pg17
+
+        # Các biến này cấu hình database thử khi container khởi tạo.
+        env:
+          POSTGRES_DB: ondo_ci
+          POSTGRES_USER: ondo_ci
+
+          # Mật khẩu chỉ dành cho DB tạm của job.
+          # Không sử dụng mật khẩu của VPS ở đây.
+          POSTGRES_PASSWORD: ci_only_password
+
+        # Cổng bên trái thuộc runner, bên phải thuộc container PostgreSQL.
+        ports:
+          - 5432:5432
+
+        # GitHub đợi PostgreSQL sẵn sàng trước khi chạy các step.
+        # >- ghép những dòng dưới thành một chuỗi cấu hình Docker.
+        options: >-
+          --health-cmd "pg_isready -U ondo_ci -d ondo_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    # Cấu hình cấp cho các lệnh chạy trong job.
+    env:
+      # dotnet chạy trực tiếp trên runner nên truy cập DB qua cổng host.
+      # Dấu __ ánh xạ thành ConnectionStrings:PostgresSql trong ASP.NET Core.
+      ConnectionStrings__PostgresSql: "Host=127.0.0.1;Port=5432;Database=ondo_ci;Username=ondo_ci;Password=ci_only_password"
+
+      # Dùng môi trường thử, không lấy cấu hình production.
+      DOTNET_ENVIRONMENT: CI
+      ASPNETCORE_ENVIRONMENT: CI
+
+      # API hiện đăng ký JWT ngay khi khởi động,
+      # kể cả khi chỉ chạy nhánh --migrate-db.
+      JwtOption__Issuer: ondo-ci
+      JwtOption__Audience: ondo-ci-tests
+
+      # Khóa thử đủ dài; không phải khóa ký token production.
+      JwtOption__AccessTokenKey: "ci-only-signing-key-not-for-production-0123456789"
+    defaults:
+      run:
+        # Các lệnh chạy từ thư mục System.
+        working-directory: System
+
+        # Dùng cú pháp Bash trên Ubuntu.
+        shell: bash
+
+    steps:
+      # Tải source của lượt chạy xuống runner.
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Job này có runner riêng nên phải tự chuẩn bị .NET SDK.
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      # Khôi phục dependency cho project API và các project nó tham chiếu.
+      - name: Restore API
+        run: dotnet restore src/MySystem.API/MySystem.API.csproj
+
+      # Biên dịch API để dùng cho cả hai lần chạy migration.
+      - name: Build API
+        run: dotnet build src/MySystem.API/MySystem.API.csproj -c Release --no-restore
+
+      # Lấy ID container PostgreSQL sau khi GitHub đã tạo service.
+      - name: Locate PostgreSQL service container
+        shell: bash
+        env:
+          # Context job được phép sử dụng tại env của step.
+          SERVICE_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          # Dừng nếu có lỗi hoặc biến chưa được khai báo.
+          set -Eeuo pipefail
+
+          # Bảo đảm đã nhận được ID container.
+          test -n "$SERVICE_CONTAINER_ID"
+
+          # Cho các step tiếp theo dùng biến POSTGRES_CONTAINER.
+          echo "POSTGRES_CONTAINER=$SERVICE_CONTAINER_ID" >> "$GITHUB_ENV"
+
+      # Xác nhận đây thực sự là DB thử chưa có bảng ứng dụng.
+      - name: Verify database starts empty
+        run: |
+          set -Eeuo pipefail
+
+          table_count=$(docker exec "$POSTGRES_CONTAINER" \
+            psql -X -U ondo_ci -d ondo_ci -At -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';")
+
+          test "$table_count" -eq 0
+
+          echo "PASS: database starts without application tables"
+
+      # -- ở giữa tách tham số dotnet run với tham số của ứng dụng.
+      # --migrate-db được Program.cs của Ondo-Shop xử lý.
+      - name: Apply migrations to empty database
+        run: >-
+          dotnet run
+          --project src/MySystem.API/MySystem.API.csproj
+          -c Release
+          --no-build
+          --no-launch-profile
+          --
+          --migrate-db
+
+      # Kiểm tra migration đã tạo lịch sử và một số bảng chính.
+      - name: Verify schema and save migration history
+        run: |
+          set -Eeuo pipefail
+
+          # Tạo thư mục bằng chứng, nằm ngoài thư mục System.
+          mkdir -p ../artifacts/integration
+
+          # Đọc danh sách migration mà PostgreSQL đã ghi nhận.
+          docker exec "$POSTGRES_CONTAINER" \
+            psql -X -U ondo_ci -d ondo_ci -At -v ON_ERROR_STOP=1 \
+            -c 'SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId";' \
+            > ../artifacts/integration/migrations-before.txt
+
+          # File phải có nội dung; thiếu lịch sử thì step thất bại.
+          test -s ../artifacts/integration/migrations-before.txt
+
+          # Xác nhận các bảng cốt lõi thực sự tồn tại.
+          table_count=$(docker exec "$POSTGRES_CONTAINER" \
+            psql -X -U ondo_ci -d ondo_ci -At -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('Users', 'Products', 'Categories', 'ChatRecords');")
+
+          test "$table_count" -eq 4
+
+          echo "PASS: migration history and core tables exist"
+
+      # Chạy lại trên cùng DB để kiểm tra không áp dụng lại migration đã ghi nhận.
+      - name: Apply migrations a second time
+        run: >-
+          dotnet run
+          --project src/MySystem.API/MySystem.API.csproj
+          -c Release
+          --no-build
+          --no-launch-profile
+          --
+          --migrate-db
+
+      - name: Verify migration history is unchanged
+        run: |
+          set -Eeuo pipefail
+
+          docker exec "$POSTGRES_CONTAINER" \
+            psql -X -U ondo_ci -d ondo_ci -At -v ON_ERROR_STOP=1 \
+            -c 'SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId";' \
+            > ../artifacts/integration/migrations-after.txt
+
+          # diff trả mã khác 0 nếu hai danh sách khác nhau.
+          diff -u \
+            ../artifacts/integration/migrations-before.txt \
+            ../artifacts/integration/migrations-after.txt
+
+          echo "PASS: second migration run preserves migration history"
+
+      # Lưu bằng chứng để xem lại trong tab Actions.
+      - name: Upload migration evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          # Tên artifact của phép kiểm tra, không phải release artifact để deploy.
+          name: migration-check-${{ github.run_id }}-${{ github.run_attempt }}
+
+          # Đường dẫn của action tính từ GỐC repository.
+          path: artifacts/integration/
+
+          # Nếu lỗi xảy ra trước khi có report, chỉ cảnh báo thiếu artifact.
+          # Job vẫn thất bại do step kiểm tra trước đó đã lỗi.
+          if-no-files-found: warn
+
+          # Giữ bằng chứng trong 7 ngày.
+          retention-days: 7
+
+    # ID job; ci-gate dùng security để đọc kết quả.
+  security:
+    name: Secret scan and source security checks
+
+    # Chạy trên runner của GitHub, không chạy trên VPS.
+    runs-on: ubuntu-latest
+
+    # Giới hạn thời gian của toàn job.
+    timeout-minutes: 20
+
+    steps:
+      # Tải source và lịch sử Git xuống runner.
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          # Không giữ credential cho các lệnh Git tiếp theo.
+          persist-credentials: false
+
+          # Lấy đầy đủ lịch sử được fetch, phục vụ quét secret cũ.
+          fetch-depth: 0
+
+      # Chuẩn bị chỗ lưu kết quả kiểm tra.
+      - name: Prepare reports directory
+        run: mkdir -p artifacts/security
+
+      # Tìm secret trong các commit đã được checkout/fetch.
+      - name: Scan Git history with Gitleaks
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e GIT_CONFIG_COUNT=1 \
+            -e GIT_CONFIG_KEY_0=safe.directory \
+            -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$GITHUB_WORKSPACE/artifacts/security:/reports" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo \
+            --log-opts="--all" \
+            --redact=100 \
+            --report-format=json \
+            --report-path=/reports/gitleaks.json
+
+      # Vẫn thử chạy Semgrep nếu Gitleaks phát hiện vấn đề.
+      # Lỗi Gitleaks vẫn được giữ; không bị biến thành thành công.
+      - name: Scan source with Semgrep
+        if: ${{ always() && !cancelled() }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$GITHUB_WORKSPACE/artifacts/security:/reports" \
+            -w /repo \
+            semgrep/semgrep:1.183.0 \
+            semgrep scan \
+            --config .semgrep.yml \
+            --error \
+            --strict \
+            --metrics=off \
+            --json \
+            --output /reports/semgrep.json \
+            System/src frontend/src
+
+      # Lưu báo cáo kể cả khi scanner phát hiện vấn đề.
+      - name: Upload security reports
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          # Tên riêng cho lượt chạy và lần chạy lại.
+          name: security-reports-${{ github.run_id }}-${{ github.run_attempt }}
+
+          # Đường dẫn tính từ gốc repository.
+          path: artifacts/security/
+
+          # Scanner có thể lỗi trước khi tạo được report.
+          # Thiếu report chỉ cảnh báo tại bước upload;
+          # lỗi của bước scanner vẫn khiến job thất bại.
+          if-no-files-found: warn
+
+          # Giữ báo cáo trong 7 ngày.
+          retention-days: 7
+
+   # Cổng kiểm tra tổng hợp: chỉ đạt khi cả bốn job đều thành công.
+  ci-gate:
+    # Tên hiển thị trên giao diện GitHub Actions.
+    name: Verify all CI checks passed
+
+    # Dùng máy Ubuntu do GitHub cung cấp để chạy job này.
+    runs-on: ubuntu-latest
+
+    # Chờ cả bốn job hoàn tất rồi mới đánh giá kết quả.
+    needs:
+      - backend
+      - frontend
+      - integration
+      - security
+
+    # Vẫn đánh giá cổng kiểm tra khi một job phía trước thất bại.
+    # Nếu toàn bộ lượt chạy đã bị hủy thì không cần tiếp tục.
+    if: ${{ always() && !cancelled() }}
+
+    # Job chỉ kiểm tra kết quả, nên không cần chạy lâu.
+    timeout-minutes: 5
+
+    steps:
+      # Không cần checkout vì bước này không đọc source code.
+      - name: Check required job results
+
+        # Chạy các lệnh bên dưới bằng Bash.
+        shell: bash
+
+        # Đưa kết quả của từng job thành biến môi trường.
+        # Giá trị có thể là success, failure, cancelled hoặc skipped.
+        env:
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+
+        run: |
+          # Dừng khi lệnh lỗi, biến chưa được khai báo hoặc pipeline lệnh lỗi.
+          set -Eeuo pipefail
+
+          # Ghi kết quả vào trang Summary của lượt chạy GitHub Actions.
+          {
+            printf '## CI check results\n\n'
+            printf '| Check | Result |\n'
+            printf '|---|---|\n'
+            printf '| Backend | %s |\n' "$BACKEND_RESULT"
+            printf '| Frontend | %s |\n' "$FRONTEND_RESULT"
+            printf '| Integration | %s |\n' "$INTEGRATION_RESULT"
+            printf '| Security | %s |\n' "$SECURITY_RESULT"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Chỉ chấp nhận khi tất cả kết quả đều là success.
+          if [[ "$BACKEND_RESULT" != "success" ||
+                "$FRONTEND_RESULT" != "success" ||
+                "$INTEGRATION_RESULT" != "success" ||
+                "$SECURITY_RESULT" != "success" ]]; then
+
+            # Hiển thị thông báo lỗi trong giao diện GitHub Actions.
+            echo "::error::CI chưa đạt. Mở job bị lỗi hoặc bị bỏ qua để kiểm tra."
+
+            # Trả mã thoát 1 để đánh dấu ci-gate thất bại.
+            exit 1
+          fi
+
+          # Đến được đây nghĩa là cả bốn nhóm kiểm tra đều thành công.
+          echo "PASS: all required CI checks passed"
+
+    # Đóng gói, chạy thử, quét và phát hành Docker image.
+  package:
+    name: Build, check and publish images
+
+    # Chạy trên máy Ubuntu do GitHub cung cấp.
+    runs-on: ubuntu-latest
+
+    # Chỉ chạy khi cổng kiểm tra CI đã thành công.
+    needs: ci-gate
+
+    # Dừng job nếu vượt quá thời gian này.
+    timeout-minutes: 40
+
+    # Quyền của GITHUB_TOKEN dùng trong job.
+    permissions:
+      contents: read
+      packages: write
+
+    # Truyền tên artifact cho workflow gọi bên ngoài.
+    outputs:
+      release-artifact: ${{ steps.release-name.outputs.name }}
+
+    env:
+      # Phiên bản scanner cố định để không tự đổi sau mỗi lượt chạy.
+      TRIVY_IMAGE: aquasec/trivy:0.76.0
+
+    steps:
+      # Tải source đúng commit của lượt chạy.
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          # Không lưu credential Git trong thư mục source.
+          persist-credentials: false
+
+      # Chuẩn bị tên image và tên artifact dùng xuyên suốt job.
+      - name: Prepare image names
+        id: release-name
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          # Dừng khi có lỗi hoặc dùng biến chưa khai báo.
+          set -Eeuo pipefail
+
+          # Chuyển owner/repository thành chữ thường cho GHCR.
+          REPOSITORY_LOWER="${REPOSITORY,,}"
+
+          # Tên image API và frontend, gắn tag bằng full commit SHA.
+          echo "API_IMAGE=ghcr.io/${REPOSITORY_LOWER}-api:${COMMIT_SHA}" >> "$GITHUB_ENV"
+          echo "WEB_IMAGE=ghcr.io/${REPOSITORY_LOWER}-web:${COMMIT_SHA}" >> "$GITHUB_ENV"
+
+          # Output của step được đưa lên output của job.
+          echo "name=release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+          # Chuẩn bị thư mục lưu báo cáo và thông tin release.
+          mkdir -p artifacts/image-scan artifacts/smoke
+
+      # Build hai image; chưa đăng nhập hoặc push registry.
+      - name: Build API and web images
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -Eeuo pipefail
+
+          # Build backend với context System.
+          # Các đường dẫn COPY trong Dockerfile tính từ thư mục này.
+          # --pull kiểm tra bản base image mới trên registry.
+          docker build --pull \
+            --tag "$API_IMAGE" \
+            --label "org.opencontainers.image.revision=$COMMIT_SHA" \
+            --file System/src/MySystem.API/Dockerfile \
+            System
+
+          # Build frontend với API cùng origin.
+          # RELEASE_SHA được Dockerfile ghi vào dist/release.json.
+          docker build --pull \
+            --tag "$WEB_IMAGE" \
+            --label "org.opencontainers.image.revision=$COMMIT_SHA" \
+            --build-arg VITE_API_BASE_URL= \
+            --build-arg RELEASE_SHA="$COMMIT_SHA" \
+            --file frontend/Dockerfile \
+            frontend
+
+      # Kiểm tra metadata và cấu hình nằm trong chính image vừa build.
+      - name: Check image metadata and Nginx configuration
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -Eeuo pipefail
+
+          # Đối chiếu commit nguồn của từng image.
+          for image in "$API_IMAGE" "$WEB_IMAGE"; do
+            revision=$(docker image inspect "$image" \
+              --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+            test "$revision" = "$COMMIT_SHA"
+          done
+
+          # Chạy container tạm để kiểm tra cấu hình Nginx.
+          # -t chỉ kiểm tra, không chạy web server lâu dài.
+          docker run --rm --entrypoint nginx "$WEB_IMAGE" -t
+
+      # Chạy thử image trong mạng Docker riêng trên runner.
+      - name: Smoke test API and web images
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -Eeuo pipefail
+
+          # Tạo mạng riêng để các container tìm nhau bằng tên.
+          docker network create ondo-ci-smoke
+
+          # Tạo mật khẩu tạm, chỉ dùng cho DB trong lượt chạy này.
+          DB_PASSWORD=$(openssl rand -hex 24)
+          JWT_KEY=$(openssl rand -hex 32)
+
+          # Che các giá trị này nếu vô tình xuất hiện trong log sau đó.
+          echo "::add-mask::$DB_PASSWORD"
+          echo "::add-mask::$JWT_KEY"
+
+          # Lưu cấu hình tạm trong thư mục riêng của runner.
+          # umask 077 chỉ cho tài khoản hiện tại đọc/ghi file mới.
+          umask 077
+          API_ENV="$RUNNER_TEMP/ondo-smoke.env"
+
+          # API đọc cấu hình runtime từ file này.
+          # Host=db vì API và PostgreSQL ở cùng mạng Docker.
+          {
+            printf 'ConnectionStrings__PostgresSql=Host=db;Port=5432;Database=ondo_ci;Username=ondo_ci;Password=%s\n' "$DB_PASSWORD"
+            printf 'JwtOption__Issuer=ondo-ci\n'
+            printf 'JwtOption__Audience=ondo-ci\n'
+            printf 'JwtOption__AccessTokenKey=%s\n' "$JWT_KEY"
+            printf 'ASPNETCORE_ENVIRONMENT=Production\n'
+            printf 'ASPNETCORE_HTTP_PORTS=8080\n'
+          } > "$API_ENV"
+
+          # Chạy PostgreSQL tạm; không publish cổng DB ra host.
+          # --network-alias db tạo tên db trong mạng Docker này.
+          docker run -d \
+            --name ondo-ci-db \
+            --network ondo-ci-smoke \
+            --network-alias db \
+            -e POSTGRES_DB=ondo_ci \
+            -e POSTGRES_USER=ondo_ci \
+            -e POSTGRES_PASSWORD="$DB_PASSWORD" \
+            pgvector/pgvector:pg17
+
+          # Chờ PostgreSQL tiếp nhận kết nối, tối đa khoảng 60 giây.
+          db_ready=false
+          for attempt in {1..30}; do
+            if docker exec ondo-ci-db \
+              pg_isready -U ondo_ci -d ondo_ci; then
+              db_ready=true
+              break
+            fi
+            sleep 2
+          done
+          test "$db_ready" = true
+
+          # Dùng CHÍNH image API vừa build để chạy migration.
+          # ENTRYPOINT có sẵn dotnet MySystem.API.dll;
+          # --migrate-db được truyền thêm vào ứng dụng.
+          docker run --rm \
+            --name ondo-ci-migrate \
+            --network ondo-ci-smoke \
+            --env-file "$API_ENV" \
+            "$API_IMAGE" --migrate-db
+
+          # Chạy API lâu dài cho bước kiểm tra HTTP.
+          # Alias api khớp http://api:8080 trong nginx.lab.conf.
+          docker run -d \
+            --name ondo-ci-api \
+            --network ondo-ci-smoke \
+            --network-alias api \
+            --env-file "$API_ENV" \
+            "$API_IMAGE"
+
+          # Chạy frontend và chỉ publish vào loopback của runner.
+          # 18080 là cổng runner; 80 là cổng Nginx trong container.
+          docker run -d \
+            --name ondo-ci-web \
+            --network ondo-ci-smoke \
+            -p 127.0.0.1:18080:80 \
+            "$WEB_IMAGE"
+
+          # Gửi request qua Nginx frontend tới readiness của API.
+          # Chấp nhận đúng HTTP 200 và nội dung status=ready.
+          ready=false
+          for attempt in {1..30}; do
+            if status=$(curl --silent --show-error \
+              --max-time 5 \
+              --output artifacts/smoke/readiness.json \
+              --write-out '%{http_code}' \
+              http://127.0.0.1:18080/api/health/ready); then
+              if [[ "$status" = 200 ]] &&
+                jq -e '.status == "ready"' \
+                  artifacts/smoke/readiness.json > /dev/null; then
+                ready=true
+                break
+              fi
+            fi
+            sleep 2
+          done
+          test "$ready" = true
+
+          # Kiểm tra frontend trả được trang HTML.
+          curl --fail --silent --show-error --max-time 10 \
+            http://127.0.0.1:18080/shop \
+            --output artifacts/smoke/shop.html
+
+          # Kiểm tra frontend đang phục vụ đúng commit vừa build.
+          curl --fail --silent --show-error --max-time 10 \
+            http://127.0.0.1:18080/release.json \
+            --output artifacts/smoke/release.json
+
+          jq -e --arg commit "$COMMIT_SHA" \
+            '.commit == $commit' \
+            artifacts/smoke/release.json > /dev/null
+
+          echo "PASS: API readiness and frontend image smoke checks"
+
+      # Xuất image thành file để scanner đọc.
+      # Không cấp Docker socket hoặc credential registry cho scanner.
+      - name: Export images for vulnerability scanning
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker save "$API_IMAGE" -o "$RUNNER_TEMP/ondo-api.tar"
+          docker save "$WEB_IMAGE" -o "$RUNNER_TEMP/ondo-web.tar"
+
+      # Quét thư viện hệ điều hành và dependency trong image.
+      - name: Scan API and web images
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          # Tiếp tục quét image thứ hai nếu image thứ nhất không đạt.
+          scan_failed=0
+
+          for component in api web; do
+            # --input đọc image đã xuất, không pull lại image ứng dụng.
+            # --severity chọn mức HIGH và CRITICAL.
+            # --exit-code 1 khiến phát hiện lỗ hổng làm bước CI thất bại.
+            if ! docker run --rm \
+              -v "$RUNNER_TEMP/ondo-${component}.tar:/image.tar:ro" \
+              -v "$GITHUB_WORKSPACE/artifacts/image-scan:/reports" \
+              "$TRIVY_IMAGE" image \
+              --input /image.tar \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --exit-code 1 \
+              --format json \
+              --output "/reports/${component}.json"; then
+              scan_failed=1
+            fi
+          done
+
+          # Không publish khi có lỗ hổng hoặc scanner chạy lỗi.
+          test "$scan_failed" -eq 0
+
+      # Chỉ đăng nhập GHCR trên nhánh được phép phát hành.
+      - name: Login to GHCR
+        if: ${{ inputs.publish && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') }}
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          set -Eeuo pipefail
+
+          # Truyền token qua stdin, không ghi trực tiếp vào câu lệnh.
+          printf '%s' "$GHCR_TOKEN" |
+            docker login ghcr.io \
+              --username "$GHCR_USER" \
+              --password-stdin
+
+      # Push đúng image đã chạy thử và quét; không build lại.
+      - name: Push images and write release manifest
+        if: ${{ inputs.publish && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') }}
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -Eeuo pipefail
+
+          # Đẩy hai image lên GitHub Container Registry.
+          docker push "$API_IMAGE"
+          docker push "$WEB_IMAGE"
+
+          # Sau khi push, lấy digest của từng image.
+          # Digest xác định nội dung image, thay vì chỉ dựa vào tag.
+          API_REF=$(docker image inspect "$API_IMAGE" \
+            --format '{{range .RepoDigests}}{{println .}}{{end}}' |
+            grep -F "${API_IMAGE%:*}@sha256:")
+
+          WEB_REF=$(docker image inspect "$WEB_IMAGE" \
+            --format '{{range .RepoDigests}}{{println .}}{{end}}' |
+            grep -F "${WEB_IMAGE%:*}@sha256:")
+
+          # Kiểm tra dạng commit SHA và image digest trước khi tạo manifest.
+          [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$API_REF" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]
+          [[ "$WEB_REF" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]
+
+          # jq tạo JSON đúng cú pháp, không cần tự ghép chuỗi JSON.
+          jq -n \
+            --arg commit "$COMMIT_SHA" \
+            --arg api "$API_REF" \
+            --arg web "$WEB_REF" \
+            '{commit: $commit, images: {api: $api, web: $web}}' \
+            > artifacts/release.json
+
+      # Lưu manifest để workflow deploy tải về.
+      # Image nằm ở GHCR; artifact chỉ chứa thông tin phiên bản.
+      - name: Upload release manifest
+        if: ${{ inputs.publish && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.release-name.outputs.name }}
+          path: artifacts/release.json
+          if-no-files-found: error
+          retention-days: 30
+
+      # Thu thập log trước khi dọn container, kể cả bước trước bị lỗi.
+      - name: Collect smoke test logs
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          mkdir -p artifacts/smoke
+
+          # Container có thể chưa được tạo nếu build lỗi.
+          # Chỉ bước thu thập log cho phép bỏ qua trường hợp đó.
+          for component in db api web; do
+            if docker container inspect "ondo-ci-$component" > /dev/null 2>&1; then
+              docker logs "ondo-ci-$component" \
+                > "artifacts/smoke/${component}.log" 2>&1 || true
+            fi
+          done
+
+      # Lưu kết quả kiểm tra để xem lại trên GitHub Actions.
+      - name: Upload image check reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: image-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/image-scan/
+            artifacts/smoke/
+          if-no-files-found: warn
+          retention-days: 7
+
+      # Dọn tài nguyên tạm của job; không liên quan container trên VPS.
+      - name: Clean up temporary resources
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          # Xóa container tạm và anonymous volume của PostgreSQL nếu có.
+          docker rm -f -v ondo-ci-web ondo-ci-api ondo-ci-db \
+            > /dev/null 2>&1 || true
+
+          # Xóa mạng riêng dùng cho lượt kiểm tra.
+          docker network rm ondo-ci-smoke \
+            > /dev/null 2>&1 || true
+
+          # Xóa cấu hình và bản xuất image tạm.
+          rm -f \
+            "$RUNNER_TEMP/ondo-smoke.env" \
+            "$RUNNER_TEMP/ondo-api.tar" \
+            "$RUNNER_TEMP/ondo-web.tar"
+
+          # Xóa credential registry đã lưu trên runner.
+          docker logout ghcr.io > /dev/null 2>&1 || true

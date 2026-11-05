@@ -1,0 +1,36 @@
+name: Deploy Application
+
+on:
+  # Cho phép main.yaml gọi workflow này.
+  workflow_call:
+    inputs:
+      # Môi trường đích: dev hoặc prod.
+      environment:
+        required: true
+        type: string
+
+      # Nhãn runner triển khai, sẽ dùng khi hoàn thiện deploy.
+      runner-label:
+        required: true
+        type: string
+
+      # Tên artifact chứa release.json do package tạo.
+      release-artifact:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # Tạm thời chặn triển khai cho đến khi hoàn thiện cấu hình VPS.
+  deployment-not-configured:
+    name: Deployment setup required
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Stop unfinished deployment
+        shell: bash
+        run: |
+          echo "::error::Chưa hoàn thiện workflow triển khai lên VPS."
+          exit 1
