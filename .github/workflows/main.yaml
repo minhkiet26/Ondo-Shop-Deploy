@@ -34,7 +34,7 @@ jobs:
     name: Deploy development
     needs: build-application
 
-        if: ${{ vars.PUBLISH_ENABLED == 'true' && vars.DEPLOY_DEV_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' }}
+    if: ${{ vars.PUBLISH_ENABLED == 'true' && vars.DEPLOY_DEV_ENABLED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' }}
 
     uses: ./.github/workflows/deploy-application.yaml
 
