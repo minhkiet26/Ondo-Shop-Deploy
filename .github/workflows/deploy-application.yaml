@@ -23,14 +23,48 @@ permissions:
   contents: read
 
 jobs:
-  # Tạm thời chặn triển khai cho đến khi hoàn thiện cấu hình VPS.
-  deployment-not-configured:
-    name: Deployment setup required
-    runs-on: ubuntu-latest
+  deploy-dev:
+    name: Deploy Ondo-Shop dev on VPS
+
+    # Chỉ nhận deploy dev từ nhánh develop, khi push hoặc chạy tay.
+    if: ${{ inputs.environment == 'dev' && github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+
+    # GitHub chọn runner có đủ các nhãn, gồm deploy-runner do main.yaml truyền vào.
+    runs-on: [self-hosted, Linux, X64, '${{ inputs.runner-label }}']
+    timeout-minutes: 20
 
     steps:
-      - name: Stop unfinished deployment
+      - name: Verify release artifact name
         shell: bash
+        env:
+          RELEASE_ARTIFACT: ${{ inputs.release-artifact }}
         run: |
-          echo "::error::Chưa hoàn thiện workflow triển khai lên VPS."
-          exit 1
+          # Dừng nếu job build chưa trả về tên artifact.
+          test -n "$RELEASE_ARTIFACT"
+
+      - name: Download release manifest
+        id: release
+        uses: actions/download-artifact@v8
+        with:
+          # Lấy đúng artifact do build-image.yaml tạo trong lượt chạy này.
+          name: ${{ inputs.release-artifact }}
+          # Dùng thư mục riêng theo lượt chạy và lần thử trên VPS.
+          path: ${{ runner.temp }}/ondo-release-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Run deploy script on VPS
+        shell: bash
+        env:
+          # Đường dẫn thật mà bước download trả về.
+          RELEASE_DIR: ${{ steps.release.outputs.download-path }}
+        run: |
+          # Dừng ngay khi một lệnh lỗi hoặc biến bắt buộc bị thiếu.
+          set -euo pipefail
+
+          manifest="$RELEASE_DIR/release.json"
+          test -s "$manifest"
+
+          # Kiểm tra manifest thuộc đúng commit đang chạy workflow.
+          jq -e --arg sha "$GITHUB_SHA" '.commit == $sha' "$manifest" >/dev/null
+
+          # Chuyển nội dung JSON vào stdin của script, đúng với quy tắc sudoers.
+          sudo -n /usr/local/sbin/ondo-deploy-dev < "$manifest"
