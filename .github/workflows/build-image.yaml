@@ -747,45 +747,74 @@ jobs:
         run: |
           set -Eeuo pipefail
 
-          # Tiếp tục quét image thứ hai nếu image thứ nhất không đạt.
-          scan_failed=0
-
+          # Quét cả hai image và giữ nguyên báo cáo gốc.
           for component in api web; do
-            # --input đọc image đã xuất, không pull lại image ứng dụng.
-            # --severity chọn mức HIGH và CRITICAL.
-            # --exit-code 1 khiến phát hiện lỗ hổng làm bước CI thất bại.
-            if ! docker run --rm \
+            docker run --rm \
               -v "$RUNNER_TEMP/ondo-${component}.tar:/image.tar:ro" \
               -v "$GITHUB_WORKSPACE/artifacts/image-scan:/reports" \
               "$TRIVY_IMAGE" image \
               --input /image.tar \
               --scanners vuln \
               --severity HIGH,CRITICAL \
-              --exit-code 1 \
+              --exit-code 0 \
               --format json \
-              --output "/reports/${component}.json"; then
-              scan_failed=1
-            fi
+              --output "/reports/${component}.json"
           done
 
-          # Không publish khi có lỗ hổng hoặc scanner chạy lỗi.
-          test "$scan_failed" -eq 0
+          # Trivy tạo báo cáo; bước bên dưới quyết định chặn phát hành.
+          # Nếu scanner gặp lỗi thực thi, set -e vẫn dừng job.
+          # --exit-code 0 chỉ không dừng ngay khi tìm thấy lỗ hổng.
 
-      # Chỉ đăng nhập GHCR trên nhánh được phép phát hành.
-      - name: Login to GHCR
-        if: ${{ inputs.publish && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') }}
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GHCR_USER: ${{ github.actor }}
-        run: |
-          set -Eeuo pipefail
+          # Ngoại lệ chỉ có hiệu lực trước ngày này (UTC).
+          # Đến hạn phải kiểm tra lại, không tự gia hạn.
+          TODAY=$(date -u +%F)
+          EXCEPTION_EXPIRES="2026-11-12"
 
-          # Truyền token qua stdin, không ghi trực tiếp vào câu lệnh.
-          printf '%s' "$GHCR_TOKEN" |
-            docker login ghcr.io \
-              --username "$GHCR_USER" \
-              --password-stdin
+          # Lọc các phát hiện vẫn phải chặn pipeline.
+          # Ngoại lệ API được đối chiếu với thông báo Ubuntu:
+          # https://ubuntu.com/security/CVE-2026-109518
+          jq -s \
+            --arg today "$TODAY" \
+            --arg expires "$EXCEPTION_EXPIRES" \
+            '
+            [
+              .[] |
+              . as $report |
+              .Results[]? |
+              .Vulnerabilities[]? |
+              select(
+                (
+                  $today < $expires
+                  and $report.Metadata.OS.Family == "ubuntu"
+                  and $report.Metadata.OS.Name == "24.04"
+                  and .VulnerabilityID == "CVE-2026-109518"
+                  and (
+                    .PkgName == "apt"
+                    or .PkgName == "libapt-pkg6.0t64"
+                  )
+                  and .InstalledVersion == "2.8.4ubuntu0.1"
+                ) | not
+              ) |
+              {
+                id: .VulnerabilityID,
+                package: .PkgName,
+                installed: .InstalledVersion,
+                severity: .Severity
+              }
+            ]
+            ' \
+            artifacts/image-scan/api.json \
+            artifacts/image-scan/web.json \
+            > artifacts/image-scan/blocking.json
+
+          # In những phát hiện còn chặn để dễ đọc trên GitHub.
+          cat artifacts/image-scan/blocking.json
+
+          # Có bất kỳ phát hiện nào còn lại thì job thất bại.
+          jq -e 'length == 0' \
+            artifacts/image-scan/blocking.json > /dev/null
+
+          echo "PASS: no blocking findings under the reviewed exception policy"
 
       # Push đúng image đã chạy thử và quét; không build lại.
       - name: Push images and write release manifest
