@@ -816,6 +816,27 @@ jobs:
 
           echo "PASS: no blocking findings under the reviewed exception policy"
 
+      # Đăng nhập registry trước khi đẩy image lên.
+      - name: Login to GHCR
+        # Chỉ đăng nhập khi đang phát hành từ main hoặc develop.
+        if: ${{ inputs.publish && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') }}
+        shell: bash
+        env:
+          # Token được GitHub tự cấp cho lượt chạy.
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+          # Tài khoản kích hoạt workflow.
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          # Đăng nhập lỗi thì dừng, không chạy tiếp bước push.
+          set -Eeuo pipefail
+
+          # Đưa token qua stdin thay vì ghi token trong câu lệnh.
+          printf '%s' "$GHCR_TOKEN" |
+            docker login ghcr.io \
+              --username "$GHCR_USER" \
+              --password-stdin          
+
       # Push đúng image đã chạy thử và quét; không build lại.
       - name: Push images and write release manifest
         if: ${{ inputs.publish && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') }}
