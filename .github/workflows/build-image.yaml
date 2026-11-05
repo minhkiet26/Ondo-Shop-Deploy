@@ -413,7 +413,7 @@ jobs:
             -w /repo \
             semgrep/semgrep:1.183.0 \
             semgrep scan \
-            --config .semgrep.yml \
+            --config .semgrep.yaml \
             --error \
             --strict \
             --metrics=off \
