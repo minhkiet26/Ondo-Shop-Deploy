@@ -1,0 +1,31 @@
+name: Check VPS runner
+
+# Chạy thủ công từ tab Actions.
+on:
+  workflow_dispatch:
+
+# Job chỉ đọc thông tin hệ thống, nên token không cần quyền repo.
+permissions: {}
+
+jobs:
+  check-runner:
+    # Chỉ cho phép chạy từ nhánh main.
+    if: ${{ github.ref == 'refs/heads/main' }}
+
+    # GitHub tìm runner có đủ bốn nhãn này.
+    runs-on: [self-hosted, Linux, X64, deploy-runner]
+    timeout-minutes: 5
+
+    steps:
+      - name: Verify runner identity
+        shell: bash
+        run: |
+          # Dừng ngay nếu một lệnh thất bại.
+          set -e
+
+          # In tên máy và tài khoản Linux đang thực thi job.
+          hostname
+          whoami
+
+          # Đánh dấu job thất bại nếu chạy bằng sai tài khoản.
+          test "$(whoami)" = "ondo-runner"
