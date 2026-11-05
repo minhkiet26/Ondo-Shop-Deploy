@@ -15,6 +15,10 @@ ARG RELEASE_SHA=local
 RUN printf '{"commit":"%s"}\n' "$RELEASE_SHA" > dist/release.json
 
 FROM nginx:stable-alpine
+# Nâng cấp các package hệ điều hành trong image chạy Nginx.
+# --no-cache không giữ cache chỉ mục package trong image.
+RUN apk upgrade --no-cache
+
 COPY nginx.lab.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /frontend/dist/ /usr/share/nginx/html/
 

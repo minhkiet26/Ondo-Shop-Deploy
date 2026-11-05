@@ -1,4 +1,13 @@
 ﻿FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
+
+# Cập nhật thông tin các gói hệ điều hành.
+# Nâng cấp các gói đã cài để nhận bản vá bảo mật.
+# Xóa danh sách package tải về để giảm dung lượng image.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
+# Sau khi cập nhật, trở lại user ứng dụng không có quyền root.
 USER $APP_UID
 WORKDIR /app
 EXPOSE 8080
