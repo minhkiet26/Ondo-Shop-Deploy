@@ -532,7 +532,7 @@ jobs:
 
     env:
       # Phiên bản scanner cố định để không tự đổi sau mỗi lượt chạy.
-      TRIVY_IMAGE: aquasec/trivy:0.76.0
+      TRIVY_IMAGE: aquasec/trivy:0.76.1
 
     steps:
       # Tải source đúng commit của lượt chạy.
