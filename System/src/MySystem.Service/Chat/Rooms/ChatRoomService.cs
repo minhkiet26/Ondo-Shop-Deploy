@@ -11,9 +11,31 @@ using MySystem.Service.Chat.State;
 namespace MySystem.Service.Chat.Rooms;
 
 /// <summary>Khối phòng chat có khóa ghi và bộ đếm thử mã riêng; không gọi service tin nhắn/kết bạn.</summary>
-public sealed class ChatRoomService(AppDbContext db, ChatWriteCoordinator<ChatRoomService> writes, ChatJoinLimiter limiter,
-    IChatPublisher publisher, IChatStateService state, TimeProvider clock) : IChatRoomService
+public sealed class ChatRoomService : IChatRoomService
 {
+    // Các dependency được giữ để những method bên dưới sử dụng.
+    private readonly AppDbContext db;
+    private readonly ChatWriteCoordinator<ChatRoomService> writes;
+    private readonly ChatJoinLimiter limiter;
+    private readonly IChatPublisher publisher;
+    private readonly IChatStateService state;
+    private readonly TimeProvider clock;
+     // DI truyền dependency vào khi tạo service.
+    public ChatRoomService(
+        AppDbContext db,
+        ChatWriteCoordinator<ChatRoomService> writes,
+        ChatJoinLimiter limiter,
+        IChatPublisher publisher,
+        IChatStateService state,
+        TimeProvider clock)
+    {
+        this.db = db;
+        this.writes = writes;
+        this.limiter = limiter;
+        this.publisher = publisher;
+        this.state = state;
+        this.clock = clock;
+    }
     /// <inheritdoc />
     public async Task Create(Guid userId, string name, CancellationToken ct = default)
     {
