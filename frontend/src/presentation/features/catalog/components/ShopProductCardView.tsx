@@ -1,4 +1,5 @@
 import { ShoppingBag, Star } from 'lucide-react';
+import { ProductImage } from '../../../shared/components/ProductImage';
 import type { useShopProductCard } from '../hooks/useShopProductCard';
 
 export function ShopProductCardView({ model }: { model: ReturnType<typeof useShopProductCard> }) {
@@ -12,11 +13,10 @@ export function ShopProductCardView({ model }: { model: ReturnType<typeof useSho
     >
       {/* Image Container */}
       <div className="relative aspect-[0.85] bg-zinc-100/90 dark:bg-[#27272a] p-3 overflow-hidden">
-        <img
+        <ProductImage
           src={imageSrc}
           alt={product.name}
           className="w-full h-full object-cover rounded-lg group-hover:scale-105 transition-transform duration-700 ease-out"
-          onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }}
         />
 
         {/* Stock Status Badge */}
