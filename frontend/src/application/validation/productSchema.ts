@@ -7,6 +7,10 @@ export const productSchema = z.object({
   stockQuantity: z.number().int().min(0, 'Stock quantity cannot be negative'),
   category: z.string().min(1, 'Category is required'),
   imageUrl: z.string().url('Invalid image URL format').or(z.literal('')).optional().or(z.undefined()),
+  imageFile: z.instanceof(File)
+    .refine(file => file.size > 0 && file.size <= 5 * 1024 * 1024, 'Choose an image up to 5 MB')
+    .refine(file => /\.(jpe?g|png|gif|webp)$/i.test(file.name) && ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(file.type), 'Choose a JPG, PNG, GIF or WebP image')
+    .optional(),
   status: z.string(),
 });
 export type ProductFormValues = z.infer<typeof productSchema>;

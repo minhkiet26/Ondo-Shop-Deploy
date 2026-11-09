@@ -10,7 +10,7 @@ export function ProductFormModalView({ model }: { model: ReturnType<typeof usePr
       <div className="onda-modal w-full max-w-xl rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
         <ProductFormHeader isEdit={isEdit} labelStyle={labelStyle} initialData={initialData} onClose={onClose} />
 
-        <ProductFields handleSubmit={handleSubmit} onSubmit={onSubmit} labelStyle={labelStyle} isEdit={isEdit} register={register} inputStyle={inputStyle} errors={errors} errorStyle={errorStyle} categories={categories} onClose={onClose} isLoading={isLoading} />
+        <ProductFields handleSubmit={handleSubmit} onSubmit={onSubmit} labelStyle={labelStyle} isEdit={isEdit} register={register} inputStyle={inputStyle} errors={errors} errorStyle={errorStyle} categories={categories} onClose={onClose} isLoading={isLoading} imagePreview={model.imagePreview} imageFile={model.imageFile} handleImageChange={model.handleImageChange} />
       </div>
     </div>
   );
