@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { type ProductFormValues, productSchema } from '../../../../application/validation/productSchema';
 import { type ProductFormModalProps } from '../types/ProductFormModalProps';
@@ -13,11 +13,14 @@ export function useProductFormModal({
 }: ProductFormModalProps) {
 
   const isEdit = !!initialData;
+  const [imagePreview, setImagePreview] = useState<string>('');
 
   const {
     register,
     handleSubmit,
     reset,
+    watch,
+    setValue,
     formState: { errors },
   } = useForm<ProductFormValues>({
     resolver: zodResolver(productSchema),
@@ -34,6 +37,22 @@ export function useProductFormModal({
   });
 
   const defaultCategory = categories[0] || '';
+  const imageFile = watch('imageFile');
+  const imageUrl = watch('imageUrl');
+
+  useEffect(() => {
+    if (!isOpen || !imageFile) {
+      setImagePreview(imageUrl || '');
+      return;
+    }
+    const preview = URL.createObjectURL(imageFile);
+    setImagePreview(preview);
+    return () => URL.revokeObjectURL(preview);
+  }, [imageFile, imageUrl, isOpen]);
+
+  const handleImageChange = (file?: File) => {
+    setValue('imageFile', file, { shouldValidate: true, shouldDirty: true });
+  };
 
   useEffect(() => {
     if (initialData) {
@@ -76,5 +95,5 @@ export function useProductFormModal({
   const errorStyle = {
     color: 'var(--text-danger)',
   };
-  return { isEdit, register, handleSubmit, errors, inputStyle, labelStyle, errorStyle, isOpen, initialData, isLoading, categories, onClose, onSubmit };
+  return { isEdit, register, handleSubmit, errors, inputStyle, labelStyle, errorStyle, isOpen, initialData, isLoading, categories, onClose: () => { if (!isLoading) onClose(); }, onSubmit, imagePreview, imageFile, handleImageChange };
 }

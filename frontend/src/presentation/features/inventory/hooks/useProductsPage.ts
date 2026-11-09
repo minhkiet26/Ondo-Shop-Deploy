@@ -42,7 +42,7 @@ export function useProductsPage() {
   const handleFormSubmit = (values: ProductFormValues) => {
     if (editingProduct) {
       updateMutation.mutate(
-        { id: editingProduct.id, data: { name: values.name, description: values.description, price: values.price, stockQuantity: values.stockQuantity, category: values.category, imageUrl: values.imageUrl, status: values.status } },
+        { id: editingProduct.id, data: { name: values.name, description: values.description, price: values.price, stockQuantity: values.stockQuantity, category: values.category, imageUrl: values.imageUrl, imageFile: values.imageFile, status: values.status } },
         { onSuccess: () => setIsFormOpen(false) }
       );
     } else {
