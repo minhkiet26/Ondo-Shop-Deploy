@@ -34,6 +34,7 @@ export interface ProductCommandResponse {
 }
 
 export interface CreateProductRequest {
+  imageFile?: File;
   sku: string;
   name: string;
   description: string;
@@ -46,6 +47,7 @@ export interface CreateProductRequest {
 }
 
 export interface UpdateProductRequest {
+  imageFile?: File;
   name: string;
   description: string;
   price: number;

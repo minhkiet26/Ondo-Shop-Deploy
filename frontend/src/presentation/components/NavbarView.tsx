@@ -65,6 +65,7 @@ export function NavbarView({ model }: { model: ReturnType<typeof useNavbar> }) {
           />
 
           <Link to="/" className="flex items-center gap-2">
+            <img src="/favicon.svg?v=ondo-wave-1" alt="" className="w-9 h-9 sm:w-10 sm:h-10" />
             <span
               className="font-serif-hero text-3xl sm:text-4xl tracking-tight leading-none hover:opacity-80 transition-opacity"
               style={{ color: 'var(--text-primary)' }}

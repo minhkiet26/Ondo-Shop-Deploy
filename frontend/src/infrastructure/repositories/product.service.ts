@@ -4,6 +4,16 @@ import type { ProductRepository, ProductStatisticsResponse } from '../../domain/
 
 import axiosClient from '../http/axiosClient';
 
+async function uploadProductImage(file: File): Promise<string> {
+  const form = new FormData();
+  form.append('file', file);
+  const { data } = await axiosClient.post<ApiResponse<{ url: string; publicId: string }>>(
+    '/api/v1/media/upload-image', form, { headers: { 'Content-Type': undefined } },
+  );
+  if (!data.success || !data.data?.url) throw new Error(data.message || 'Unable to upload image. Please try again.');
+  return data.data.url;
+}
+
 function buildQueryParams(params?: ProductFilterQuery): Record<string, string | number | boolean> {
   const query: Record<string, string | number | boolean> = {};
   if (params?.search) query['Filters.Search'] = params.search;
@@ -32,12 +42,16 @@ export const productRepository: ProductRepository = {
   },
 
   async createProduct(data: CreateProductRequest): Promise<ApiResponse<ProductCommandResponse>> {
-    const response = await axiosClient.post<ApiResponse<ProductCommandResponse>>('/api/v1/product', data);
+    const { imageFile, ...details } = data;
+    if (imageFile) details.imageUrl = await uploadProductImage(imageFile);
+    const response = await axiosClient.post<ApiResponse<ProductCommandResponse>>('/api/v1/product', details);
     return response.data;
   },
 
   async updateProduct(id: string, data: UpdateProductRequest): Promise<ApiResponse<ProductCommandResponse>> {
-    const response = await axiosClient.put<ApiResponse<ProductCommandResponse>>(`/api/v1/product/${id}`, data);
+    const { imageFile, ...details } = data;
+    if (imageFile) details.imageUrl = await uploadProductImage(imageFile);
+    const response = await axiosClient.put<ApiResponse<ProductCommandResponse>>(`/api/v1/product/${id}`, details);
     return response.data;
   },
 
