@@ -68,3 +68,30 @@ jobs:
 
           # Chuyển nội dung JSON vào stdin của script, đúng với quy tắc sudoers.
           sudo -n /usr/local/sbin/ondo-deploy-dev < "$manifest"
+
+    deploy-prod:
+      name: Deploy Ondo-Shop production on VPS
+      # Chỉ chạy production từ main khi push hoặc chạy workflow thủ công.
+      if: ${{ inputs.environment == 'prod' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      runs-on: [self-hosted, Linux, X64, '${{ inputs.runner-label }}']
+      environment: production
+      timeout-minutes: 20
+
+    steps:
+      - name: Download release manifest
+        id: release
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.release-artifact }}
+          path: ${{ runner.temp }}/ondo-prod-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Run production deploy script
+        shell: bash
+        env:
+          RELEASE_DIR: ${{ steps.release.outputs.download-path }}
+        run: |
+          set -euo pipefail
+          manifest="$RELEASE_DIR/release.json"
+          test -s "$manifest"
+          jq -e --arg sha "$GITHUB_SHA" '.commit == $sha' "$manifest" >/dev/null
+          sudo -n /usr/local/sbin/ondo-deploy-prod < "$manifest"
