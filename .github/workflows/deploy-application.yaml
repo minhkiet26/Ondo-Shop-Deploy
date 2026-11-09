@@ -69,10 +69,10 @@ jobs:
           # Chuyển nội dung JSON vào stdin của script, đúng với quy tắc sudoers.
           sudo -n /usr/local/sbin/ondo-deploy-dev < "$manifest"
 
-    deploy-prod:
-      name: Deploy Ondo-Shop production on VPS
+  deploy-prod:
+    name: Deploy Ondo-Shop production on VPS
       # Chỉ chạy production từ main khi push hoặc chạy workflow thủ công.
-      if: ${{ inputs.environment == 'prod' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ inputs.environment == 'prod' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
       runs-on: [self-hosted, Linux, X64, '${{ inputs.runner-label }}']
       environment: production
       timeout-minutes: 20
