@@ -8,6 +8,10 @@ public class RedisCacheService : ICacheService
 {
     private readonly IDistributedCache _cache;
     private readonly ILogger<RedisCacheService> _logger;
+    // The application registers DistributedMemoryCache. Track keys because
+    // IDistributedCache cannot enumerate them for prefix invalidation.
+    private readonly Dictionary<string, DateTimeOffset> _keys = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
 
     public RedisCacheService(IDistributedCache cache, ILogger<RedisCacheService> logger)
     {
@@ -35,40 +39,70 @@ public class RedisCacheService : ICacheService
 
     public async Task SetAsync<T>(string key, T value, TimeSpan? absoluteExpireTime = null, CancellationToken cancellationToken = default)
     {
+        await _writeLock.WaitAsync(cancellationToken);
         try
         {
+            var lifetime = absoluteExpireTime ?? TimeSpan.FromMinutes(10);
             var options = new DistributedCacheEntryOptions
             {
-                AbsoluteExpirationRelativeToNow = absoluteExpireTime ?? TimeSpan.FromMinutes(10)
+                AbsoluteExpirationRelativeToNow = lifetime
             };
 
             var serializedData = JsonSerializer.Serialize(value);
             await _cache.SetStringAsync(key, serializedData, options, cancellationToken);
+            var now = DateTimeOffset.UtcNow;
+            foreach (var expiredKey in _keys.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
+                _keys.Remove(expiredKey);
+            _keys[key] = now.Add(lifetime);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Redis SET failed for key: {Key}.", key);
         }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 
     public async Task RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
+        await _writeLock.WaitAsync(cancellationToken);
         try
         {
             await _cache.RemoveAsync(key, cancellationToken);
+            _keys.Remove(key);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Redis REMOVE failed for key: {Key}.", key);
         }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 
     public async Task RemoveByPrefixAsync(string prefixKey, CancellationToken cancellationToken = default)
     {
-        // In-memory cache doesn't support prefix scanning natively.
-        // Remove the direct key and log warning. For production with Redis,
-        // implement SCAN + DEL pattern via IDatabase.CreateBatch() or StackExchange.Redis.
-        await RemoveAsync(prefixKey, cancellationToken);
-        _logger.LogWarning("RemoveByPrefixAsync called for prefix '{Prefix}'. Direct key removed. For Redis, implement SCAN pattern for full prefix invalidation.", prefixKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(prefixKey);
+        await _writeLock.WaitAsync(cancellationToken);
+        try
+        {
+            var matchingKeys = _keys.Keys.Where(key => key.StartsWith(prefixKey, StringComparison.Ordinal)).ToArray();
+            foreach (var key in matchingKeys)
+            {
+                await _cache.RemoveAsync(key, cancellationToken);
+                _keys.Remove(key);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Cache prefix invalidation failed for prefix: {Prefix}.", prefixKey);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 }
