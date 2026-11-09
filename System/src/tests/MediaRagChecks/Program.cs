@@ -24,6 +24,8 @@ using MySystem.Service.Embedding;
 using MySystem.Service.Rag;
 using MediaService = MySystem.Service.Media.Service;
 
+await ProductCacheChecks.RunAsync();
+
 var cloudinary = DispatchProxy.Create<ICloudinaryUploadApi, UploadProxy>();
 var upload = (UploadProxy)(object)cloudinary;
 var builder = WebApplication.CreateBuilder();
